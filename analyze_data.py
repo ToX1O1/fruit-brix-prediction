@@ -64,6 +64,7 @@ def create_summary(table: pd.DataFrame) -> tuple[dict, pd.DataFrame, pd.DataFram
     summary = {
         "sample_files": int(len(table)),
         "physical_fruits": int(table["fruit_group_id"].nunique()),
+        "physical_fruits_after_pairing_device_rescans": int(table["physical_fruit_id"].nunique()),
         "guava_subsamples": int((table["fruit_type"] == "Guava").sum()),
         "mango_subsamples": int((table["fruit_type"] == "Mango").sum()),
         "files_with_30_readings": int((table["n_readings"] == 30).sum()),
