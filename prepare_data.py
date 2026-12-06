@@ -43,6 +43,11 @@ VARIETY_LABELS = {
     ("Mango", "totapuri"): "Totapuri",
     ("Mango", "totapuri_3"): "Totapuri",
 }
+# Guava IDs 101-159 were recorded on device 2 a few minutes after IDs 1-59 on
+# device 1, and repeat the same side-by-side Brix values. They are the same
+# physical fruits scanned on both devices, so validation must keep them together.
+GUAVA_RESCAN_IDS = range(101, 160)
+GUAVA_RESCAN_OFFSET = 100
 REQUIRED_COLUMNS = {
     "variant",
     "brix_value",
@@ -125,6 +130,24 @@ def harmonise_variety(fruit_type: str, filename_label: str) -> str:
     if key not in VARIETY_LABELS:
         raise ValueError(f"Unknown variety label in filename: {fruit_type}/{filename_label}")
     return VARIETY_LABELS[key]
+
+
+def physical_fruit_id(fruit_type: str, fruit_id: str) -> str:
+    number = int(fruit_id)
+    if fruit_type == "Guava" and number in GUAVA_RESCAN_IDS:
+        number -= GUAVA_RESCAN_OFFSET
+    return f"{fruit_type}_{number:04d}"
+
+
+def check_rescan_pairs(table: pd.DataFrame) -> tuple[int, int]:
+    """Count re-scanned sides whose Brix matches the device-1 scan of the same side."""
+    rescans = table.loc[table["fruit_group_id"] != table["physical_fruit_id"]]
+    originals = table.set_index(["fruit_group_id", "subsample_number"])["brix_value"]
+    keys = list(zip(rescans["physical_fruit_id"], rescans["subsample_number"]))
+    present = [key in originals.index for key in keys]
+    matched = rescans.loc[present, "brix_value"].to_numpy()
+    original = originals.loc[[key for key, ok in zip(keys, present) if ok]].to_numpy()
+    return int(np.isclose(matched, original).sum()), int(len(matched))
 
 
 def build_analysis_table(data_root: Path) -> pd.DataFrame:
@@ -221,6 +244,7 @@ def build_analysis_table(data_root: Path) -> pd.DataFrame:
             "original_variant": " | ".join(original_variants),
             "fruit_id": fruit_id,
             "fruit_group_id": f"{fruit_type}_{fruit_id}",
+            "physical_fruit_id": physical_fruit_id(fruit_type, fruit_id),
             "subsample_number": subsample_number,
             "csv_subsample_number": csv_subsample_number,
             "source_filename": path.name,
@@ -296,6 +320,12 @@ def main() -> None:
     table.to_csv(args.output, index=False)
     print(f"Saved {len(table)} subsamples from {table['fruit_group_id'].nunique()} fruits to {args.output}")
     print(f"White-reference matches: {table['white_reference_filename'].notna().sum()}/{len(table)}")
+    same_brix, paired_sides = check_rescan_pairs(table)
+    print(
+        f"Physical fruits after pairing guava device re-scans: "
+        f"{table['physical_fruit_id'].nunique()} "
+        f"({same_brix}/{paired_sides} re-scanned sides have the same Brix as the original scan)"
+    )
 
 
 if __name__ == "__main__":
