@@ -11,5 +11,6 @@ data/processed/**
 !/data/processed/.gitkeep
 reports/*.json
 reports/*.csv
+reports/extended/
 reports/figures/*.png
 reports/figures/*.pdf
