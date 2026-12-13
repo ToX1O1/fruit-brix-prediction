@@ -1,14 +1,14 @@
 # Predicting Fruit Brix from Multispectral Readings
 
-This project is about predicting the Brix value of guava and mango from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail.
+This project is about predicting the Brix value of guava and mango from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail. The third stage removed files that are not normal fruit scans, added band ratios as features, and extended the comparison to 11 classic models and their average.
 
 ## Dataset
 
-The supplied dataset has 442 subsample files from 213 physical fruits. Each file is one measured side of a fruit and usually contains 30 readings across 18 spectral channels. I average the readings in each file, so the analysis table has one row per subsample.
+The supplied dataset has 442 subsample files with 213 different fruit IDs, which belong to 154 physical fruits (see Initial findings). Each file is one measured side of a fruit and usually contains 30 readings across 18 spectral channels. I average the readings in each file, so the analysis table has one row per subsample.
 
 The variety counts below use the labels from the dataset filenames. I am keeping these original labels in the analysis table and using a separate cleaned label for analysis.
 
-| Fruit type | Variety label | Fruits | Subsamples |
+| Fruit type | Variety label | Fruit IDs | Subsamples |
 |---|---|---:|---:|
 | Guava | Red guava | 67 | 136 |
 | Guava | White guava | 85 | 170 |
@@ -33,6 +33,9 @@ The 18 channels cover wavelengths from 410 nm to 940 nm. Their order is not alph
 - Kept the source filename, original and cleaned variety labels, fruit ID, device information, reference filenames, and reference time gaps.
 - Checked the Brix values, repeated readings, missing values, reference coverage, and differences between the sides of the same fruit.
 - Added a few plots to help explore Brix values and the raw and referenced spectra.
+- Compared baselines, seven tuned models and TabPFN v2 with grouped nested cross-validation.
+- Found 35 guava files that are not normal fruit scans and left them out.
+- Added band ratios, four more classic models and the average of all tuned models, and compared them with the first results on the same files.
 
 ## Initial findings
 
@@ -48,6 +51,10 @@ A few things stood out during the first checks:
 - 206 fruits have different Brix values between their subsamples. The largest difference is 9.51 °Brix.
 - Some numeric fruit IDs appear in both the Guava and Mango folders, so I use fruit type together with fruit ID to identify a physical fruit.
 - Guava IDs 101–159 were recorded on device 2 a few minutes after IDs 1–59 on device 1, and 119 of the 120 matching sides have exactly the same Brix value. They are the same physical fruits scanned on both devices, so the dataset holds 154 physical fruits (101 guava, 53 mango), not 213. The analysis table keeps the original ID and adds `physical_fruit_id`, which maps IDs 101–159 to 1–59.
+- 35 guava files are not normal fruit scans:
+  - 26 files from device 2 (25 September) are about 40 times weaker than normal and read at or below the dark scan in every channel. They include the 23 files with constant channels. They still have the shape of a fruit spectrum, which suggests a changed device setting.
+  - 9 files from device 1 (10 September) look like the white tile instead of a fruit.
+- These files explain most of the poor agreement between the devices. Over the 120 guava sides scanned on both devices, the correlation of white-reference optical density is at most 0.31 in any channel. Over the 86 pairs of normal scans it is 0.53–0.88 from 410 to 860 nm, and lower at 900 and 940 nm.
 
 These are data observations, not model results.
 
@@ -76,14 +83,14 @@ python plot_diagnostics.py
 
 `analyze_data.py` creates an audit summary, a variety summary, a repeated-reading summary, and plots under `reports/`.
 
-`train_models.py` runs the cross-validation described below (about 30 minutes for 5 repeats on an 8-core CPU). It writes these files under `reports/`:
+`train_models.py` runs the cross-validation described below. It writes these files under `reports/`:
 
 - `model_predictions.csv`: every held-out prediction, with repeat, fold, fruit IDs and provenance.
 - `model_tuning.csv`: the settings chosen by the inner folds for each outer fold.
 - `model_metrics_by_repeat.csv`: the metrics for each repeat and group.
 - `model_summary.csv`: the metrics averaged over repeats.
 
-To include TabPFN, install it and pass `--tabpfn` (about 45 minutes in total on CPU):
+To include TabPFN, install it and pass `--tabpfn`:
 
 ```bash
 pip install tabpfn
@@ -92,7 +99,23 @@ python train_models.py --tabpfn
 
 The script uses TabPFN v2, whose weights download from Hugging Face without an account on first use. Newer TabPFN versions need a Prior Labs account, licence acceptance and an API key in the `TABPFN_TOKEN` environment variable.
 
-`plot_diagnostics.py` reads those predictions and draws the failure-mode figures in `reports/figures/`. It also writes `reports/residuals_by_group.csv`, which holds the numbers behind the residual-by-group figure.
+Without other options, `train_models.py` reproduces the first model results. These options extend it:
+
+- `--features`: one or more of `raw`, `white_od` and `band_ratio` (default: `raw white_od`).
+- `--more-models`: adds elastic net, k-nearest neighbours, extra trees, AdaBoost and the average of all tuned models.
+- `--normal-scans-only`: leaves out the 35 guava files that are not normal fruit scans.
+- `--output-dir`: where to write the files (default: `reports/`).
+
+The extended results below come from these commands. They need the first run (`python train_models.py --tabpfn`) to be finished already, because `compare_runs.py` compares the two runs:
+
+```bash
+python train_models.py --features white_od band_ratio --more-models --normal-scans-only --output-dir reports/extended
+python compare_runs.py
+```
+
+`compare_runs.py` scores both runs on the same files. It writes `reports/extended/comparison.csv` and `reports/figures/model_comparison.png`.
+
+`plot_diagnostics.py` reads the predictions in `reports/` and draws the failure-mode figures in `reports/figures/`. It also writes `reports/residuals_by_group.csv`, which holds the numbers behind the residual-by-group figure.
 
 ## Validation design
 
@@ -112,7 +135,13 @@ The script uses TabPFN v2, whose weights download from Hugging Face without an a
 
   Each is fitted on raw intensity features, −log10(I), and on white-referenced optical density, −log10(I/W). Each is also run with spectra only and with spectra plus variety, and the two are reported separately.
 - "Nested-selected" picks, in each outer fold, the model and feature source with the best inner score among these 7 tuned models, so its outer score is not inflated by choosing on outer results.
-- TabPFN v2 (optional) runs with its default settings on the same outer folds, with and without variety and on both feature sources. It has nothing to tune, so each of its rows is a pre-specified model and an honest estimate on its own. It is not a nested-selection candidate, because scoring it on the inner folds would add about an hour on CPU.
+- TabPFN v2 (optional) runs with its default settings on the same outer folds, with and without variety and on both feature sources. It has nothing to tune, so each of its rows is a pre-specified model and an honest estimate on its own. It is not a nested-selection candidate, because that would need extra fits on the inner folds.
+- The extended run keeps the same outer and inner design and differs in four ways:
+  - It leaves out the 35 files that are not normal scans. The outer folds are assigned before the files are removed, so they match the first run. That leaves 405 subsamples from 153 physical fruits.
+  - It uses white-referenced optical density and band ratios. A band ratio is the log ratio of two white-referenced channels, and all 153 pairs are used. SNV is off for band ratios, because a ratio already cancels a change that scales all channels equally.
+  - It adds elastic net, k-nearest neighbours, extra trees and AdaBoost, which makes 11 tuned models.
+  - It adds "Average of tuned models", the plain average of the 22 predictions (11 models × 2 feature sources). It is fixed in advance and needs no selection, so its outer score is not inflated.
+- `compare_runs.py` gives a 95% range for each RMSE change by resampling physical fruits.
 - Metrics: RMSE, MAE, R² and bias in °Brix, for each fruit type and each variety. R² is computed within each group. Skill is 1 − RMSE / RMSE of the variety-mean baseline, so a negative value means the model is worse than predicting the variety mean. Groups with fewer than 10 physical fruits (Thai guava and the `White` source label) are marked as uncertain.
 
 ## Project files
@@ -124,6 +153,7 @@ fruit-brix-prediction/
 ├── prepare_data.py
 ├── analyze_data.py
 ├── train_models.py
+├── compare_runs.py
 ├── plot_diagnostics.py
 ├── data/
 │   ├── raw/
@@ -177,9 +207,31 @@ Each model family on the white-referenced features gives the RMSE values below. 
 - Mango spectra-only models other than the tree ensembles reach R² 0.61–0.68, mainly by telling Neelam from Totapuri. Most Neelam files were measured on device 2 and most Totapuri files on device 1, so this may partly be a device difference.
 - Mango SVR often chose the largest C and smallest gamma in its search range. That makes it close to a linear model, which ridge already covers.
 
+## Extended results
+
+Both runs are scored here on the same 405 normal scans, with the errors pooled over the 5 repeats, so the values differ slightly from the tables above. All models have the variety as an input. The change is against the variety mean, so a negative value is better.
+
+| Predictor | Guava RMSE | Guava R² | Guava change (95% range) | Mango RMSE | Mango R² | Mango change (95% range) |
+|---|---:|---:|---:|---:|---:|---:|
+| Variety mean (baseline) | 1.68 | 0.44 | – | 2.61 | 0.74 | – |
+| First run, nested-selected | 1.68 | 0.43 | 0.00 (−0.08, 0.09) | 2.68 | 0.73 | 0.06 (−0.08, 0.22) |
+| First run, TabPFN v2 | 1.62 | 0.47 | −0.06 (−0.13, 0.01) | 2.55 | 0.75 | −0.06 (−0.17, 0.06) |
+| Extended run, nested-selected | 1.66 | 0.45 | −0.02 (−0.10, 0.07) | 2.64 | 0.73 | 0.03 (−0.11, 0.19) |
+| **Extended run, average of tuned models** | **1.61** | **0.48** | **−0.07 (−0.15, 0.02)** | **2.51** | **0.76** | **−0.10 (−0.26, 0.06)** |
+
+The TabPFN row uses the white-referenced features. TabPFN and the other first-run models were trained with the 35 files included.
+
+- **Averaging works best.** The average of the tuned models beats the variety mean in all 5 repeats for both fruits. The gain is about 4% and the 95% ranges still include zero, so it could be chance.
+- **Compared with the first run**, the average is clearly better than the nested-selected models: −0.07 °Brix (−0.12, −0.03) for guava and −0.16 (−0.28, −0.05) for mango. It is slightly better than TabPFN v2, but that difference could be chance.
+- **Most of the gain comes from averaging.** A plain average of the 14 tuned models in the first run gives almost the same error (1.62 for guava and 2.51 for mango). The cleaner data, the band ratios and the new models add little on top.
+- **Band ratios help only in some cases.** For guava they lower the error of the four tree-based models, SVR and the Gaussian process. They make the linear models and k-nearest neighbours worse. For mango they make every model worse, probably because 153 features are too many for 53 fruits.
+- **Best single models:** a random forest on band ratios for guava (1.58) and gradient boosting on white-referenced channels for mango (2.51). They are picked after seeing the outer scores, so they are optimistic.
+- **Removing the 35 files does not make the models more accurate.** On the same normal scans, the RMSE of the seven original models changes by −0.01 to +0.05 °Brix for guava.
+- **Accuracy within a variety is still low.** The average reaches an R² of 0.06 for White guava and 0.03 for Totapuri, and stays below zero for Red guava and Neelam.
+
 ## Failure modes
 
-The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the group summaries pool all 5 repeats.
+This section describes the first run, which still includes the 35 files that are not normal scans. The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the group summaries pool all 5 repeats.
 
 **Predictions stay near the variety average** (`actual_vs_predicted.png`, `residuals_vs_brix.png`). Within each variety, the spectra + variety model's residuals fall with measured Brix at a slope of −0.88 to −1.03. A slope of −1 means the prediction is the same whatever the fruit's Brix. TabPFN with variety behaves the same way (−0.92 to −1.00). Spectra-only predictions do move with Brix a little: their within-variety correlation with measured Brix is 0.15 (Red guava), 0.26 (White guava), 0.23 (Neelam) and 0.31 (Totapuri). That signal is too weak and noisy to beat the variety mean.
 
@@ -193,10 +245,12 @@ The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the
 
 **Device, negative optical densities and stuck readings.** Guava residuals show no bias by device. The spectra-only model under-predicts the 30 guava files with no negative white-OD channel by about 0.4 °Brix. The 19 mango files with 3–4 negative channels are under-predicted by 0.8–1.2 °Brix, but by the baseline as well, so those fruits are simply sweeter than their variety average. The 23 stuck-sensor files have no larger errors than the rest.
 
-**Possible label problem.** White-guava fruit 35, scanned on both devices as 35 and 135, has Brix 5.5–6.0 against a White-guava average of 12.5. It gives the largest guava residuals: the nested-selected models over-predict it by 4.3 to 8.1 °Brix. It may be a mislabelled variety or a data-entry error and is worth checking at the source.
+**Possible label problem.** White-guava fruit 35, scanned on both devices as 35 and 135, has Brix 5.5–6.0 against a White-guava average of 12.5. It gives the largest guava residuals: the nested-selected models over-predict it by 4.3 to 8.1 °Brix. It may be a mislabelled variety or a data-entry error, and I keep it as recorded.
 
 ## Next steps
 
-- Check whether the results change without the 23 stuck-sensor files from 25 September, and without Mango_0002, whose sides differ by 9.5 °Brix, and White-guava fruit 35.
-- Try separate models for each large variety, and the newer TabPFN versions (which need a Prior Labs API key).
-- Discuss why the spectra add little: most channels are in the visible range, the white references are up to 19 days old, many fruits read brighter than the white reference in the 730–940 nm channels, and the same fruit side gives poorly matching intensities on the two devices.
+- Use the average of tuned models as the main result.
+- Correct for the difference between the two devices in the guava models.
+- Find out which band ratios the guava models rely on, and test a smaller set of them.
+- Try the newer TabPFN versions (which need a Prior Labs API key).
+- Discuss why the spectra add little: most channels are in the visible range, the white references are up to 19 days old, many fruits read brighter than the white reference in the 730–940 nm channels, and there are only 153 fruits to learn from.
