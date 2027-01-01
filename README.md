@@ -1,6 +1,6 @@
 # Predicting Fruit Brix from Multispectral Readings
 
-This project is about predicting the Brix value of guava, mango and apple from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail. The third stage removed files that are not normal fruit scans, added band ratios as features, and extended the comparison to 11 classic models and their average. I then built a separate model for apples in the same way.
+This project is about predicting the Brix value of guava, mango and apple from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail. The third stage removed files that are not normal fruit scans, added band ratios as features, and extended the comparison to 11 classic models and their average. I then built a separate model for apples in the same way, and tested how far one combined model can replace the separate ones, including on a fruit it has never seen.
 
 ## Dataset
 
@@ -39,6 +39,9 @@ The apples come from a separate workbook, `apple_to_Class.xlsx`, with 1,750 sing
 - Found 35 guava files that are not normal fruit scans and left them out.
 - Added band ratios, four more classic models and the average of all tuned models, and compared them with the first results on the same files.
 - Built and tested a model for apples only, with the same models and nested cross-validation.
+- Built one combined model for guava and mango that needs only the spectrum, and compared it with the separate models.
+- Tested the combined model on apples, which it had never seen, and ran three checks to find out why it fails there.
+- Compared TabPFN v2 with the average of tuned models for the separate and the combined models.
 
 ## Initial findings
 
@@ -131,6 +134,32 @@ python apple_model.py predict READINGS.csv
 
 `evaluate` runs the cross-validation and `train` fits the final model on all apple scans. Both write to `reports/extended/apple/`. `predict` needs a CSV with one row per scan, the 18 channels (as letters or wavelengths in nm) and a `variety` column with one of the four apple varieties.
 
+`universal_model.py` holds the combined model and the saved versions of the separate guava and mango models. `evaluate` needs the extended run above to be finished, because it compares the combined model with it:
+
+```bash
+python universal_model.py evaluate
+python universal_model.py train
+python universal_model.py predict SCANS --white WHITE
+python universal_model.py predict SCANS --white WHITE --model guava --variety "Red guava"
+python apple_test.py
+python apple_checks.py
+```
+
+- `train` fits the combined, guava and mango models on all normal scans and saves them.
+- `predict` takes one scan CSV or a folder of them, in the format of the dataset. `--white` is one white scan, or a folder of white scans to match by device and time. It uses the combined model unless `--model guava` or `--model mango` is given. Those two also need the variety, from `--variety` or from the dataset's file names. The output marks scans that look unlike the training fruits.
+- `apple_test.py` runs the saved combined model on the apple workbook, and `apple_checks.py` runs the three checks described under Combined model results.
+
+All of them write to `reports/extended/universal/`.
+
+`tabpfn_test.py` compares TabPFN v2 with the average of tuned models for the separate and the combined models. It needs `pip install tabpfn`, the saved results of the extended run, and the `evaluate` results of `apple_model.py` and `universal_model.py` together with the output of `apple_test.py`:
+
+```bash
+python tabpfn_test.py run
+python tabpfn_test.py summary
+```
+
+`run` writes one file per part and repeat to `reports/extended/tabpfn/`. The parts can be run separately with `--parts` and `--only-repeats`.
+
 ## Validation design
 
 - Guava and mango have separate models. Fruit type is always known when a fruit is scanned, and the two fruits have very different Brix ranges.
@@ -169,6 +198,10 @@ fruit-brix-prediction/
 ├── train_models.py
 ├── compare_runs.py
 ├── apple_model.py
+├── universal_model.py
+├── apple_test.py
+├── apple_checks.py
+├── tabpfn_test.py
 ├── plot_diagnostics.py
 ├── data/
 │   ├── raw/
@@ -266,6 +299,80 @@ The errors are pooled over 5 repeats. The 95% ranges come from resampling the bl
 - **The gain comes from two varieties.** The error falls from 1.30 to 0.87 for Gala and from 1.78 to 1.51 for Red Delicious. There is no clear gain for Fiji (1.79 to 1.70). For Royal Gala the model looks worse than the variety mean (0.47 to 0.92), but the 95% range includes zero. Fiji and Royal Gala have only 9 and 12 scans.
 - **Single scans look better than blocks.** Neighbouring scans share information, so the single-scan result is probably too optimistic. The blocks reduce this problem but cannot rule it out.
 
+## Combined model results
+
+The separate models need to know the fruit and its variety. The combined model does not: it is the same average of 11 tuned models, trained on guava and mango together, and its only input is the spectrum. It can therefore give a prediction for any fruit. Apples are kept out of its training, so that they can serve as an unseen third fruit.
+
+**On guava and mango.** The outer folds are the same as for the separate models, and the errors are pooled over the 5 repeats (RMSE in °Brix).
+
+| Model | Input | Guava | Mango |
+|---|---|---:|---:|
+| Variety mean (baseline) | Variety | 1.68 | 2.61 |
+| **Separate models** | Spectra + variety | **1.61** | **2.51** |
+| Separate models | Spectra | 1.81 | 2.95 |
+| **Combined model** | Spectra | **2.51** | **4.07** |
+| Combined model with the variety added | Spectra + variety | 1.69 | 2.58 |
+
+- **One model for both fruits costs accuracy.** Against the separate models with variety, the error rises by 0.91 °Brix (95% range 0.59 to 1.25) for guava and 1.56 (0.88 to 2.25) for mango.
+- **The overall R² is misleading.** It is 0.70 over both fruits, mostly because mangoes are much sweeter than guavas. Within guava it is −0.26, and within mango 0.37.
+- **Adding the variety repairs the error but not the purpose.** The combined model then does about as well as the variety mean, but it has no useful variety input for a new fruit.
+
+**On fruits it has never seen.** For the first two rows, one fruit is left out of training and tuning and then predicted. The apples are predicted by the saved combined model.
+
+| Trained on | Tested on | RMSE | Bias | Correlation |
+|---|---|---:|---:|---:|
+| Mango | Guava | 10.18 | +9.58 | −0.21 |
+| Guava | Mango | 11.90 | −10.73 | 0.04 |
+| Guava + mango | Apple | 5.75 | +4.85 | −0.01 |
+
+- **The combined model does not work on an unseen fruit.** Its predictions stay near the Brix range of the fruits it was trained on and do not follow the Brix of the new fruit. For apples, always predicting the guava and mango mean gives a lower error (2.19).
+- **The same happens for an unseen variety.** When one of the five varieties is left out, the correlation within it is between −0.23 and 0.12.
+- **The model can tell that apples are new.** It marks 82 of the 94 apple scans as unlike its training fruits.
+- **The apples have no white scan**, so I averaged the predictions over the 9 white scans of the dataset. The choice moves a prediction by 3.5 °Brix on average, and the RMSE lies between 4.17 and 6.86. The correlation stays within ±0.06 of zero for all of them.
+
+**Why it fails on apples.** The three checks use raw readings, so no white scan is needed, and the spectrum only. The last two use one round of 5 folds, with runs of neighbouring apple scans kept in the same fold.
+
+| Check | Apple RMSE | Correlation |
+|---|---:|---:|
+| Trained on guava and mango, apples unseen | 4.12 | −0.16 |
+| One model trained on all three fruits | 2.08 | 0.02 |
+| Trained on apples only | 1.40 | 0.46 |
+
+- **The missing white scan is not the main reason.** Without it the error is lower, but the predictions still do not follow Brix.
+- **Adding apples to the training is not enough.** The average level is then about right, but the model still cannot rank the apples, and its error is above that of the apple variety mean (1.59).
+- **The apple spectra do carry a signal.** A model trained on apples only finds it, in line with the 1.43 of the spectra-only model under Apple results.
+
+Together, this suggests that the link between the spectrum and Brix differs from fruit to fruit. I use the separate models when the fruit is known, and keep the combined model as the test of how far one model generalises.
+
+## TabPFN results
+
+Here TabPFN v2 is compared with the average of tuned models on the same scans and folds. It runs with its default settings on the 18 channels only, because the band ratios are differences of the same channels. The blend is the plain average of TabPFN and the average of tuned models. Both were fixed before any score was known. The separate models get the variety, and the combined model gets the spectrum only.
+
+| Model | Tested on | Variety mean | Average of tuned models | TabPFN v2 | Blend | TabPFN against the average (95% range) |
+|---|---|---:|---:|---:|---:|---:|
+| Separate | Guava | 1.68 | 1.61 | 1.63 | 1.61 | +0.02 (−0.03, 0.07) |
+| Separate | Mango | 2.61 | 2.51 | 2.55 | 2.51 | +0.04 (−0.08, 0.16) |
+| Separate | Apple | 1.59 | 1.37 | 1.41 | 1.37 | +0.05 (−0.06, 0.17) |
+| Combined | Guava | 1.68 | 2.51 | **2.25** | 2.27 | −0.27 (−0.61, 0.07) |
+| Combined | Mango | 2.61 | 4.07 | **3.23** | 3.48 | −0.85 (−1.36, −0.37) |
+
+- **No gain for the separate models.** TabPFN and the average are equally good within the margin of chance, and the blend gives the same errors as the average alone.
+- **TabPFN is the better combined model.** It beats the average in all 5 repeats for both fruits. The 95% range excludes zero for mango but not for guava. The R² within mango rises from 0.37 to 0.60, and within guava from −0.26 to −0.01.
+- **The separate models are still clearly better.** Even with TabPFN, the combined model has a higher error than the variety mean for both fruits.
+
+It does not solve the unseen fruits (RMSE, with the correlation in brackets):
+
+| Trained on | Tested on | Average of tuned models | TabPFN v2 |
+|---|---|---:|---:|
+| Mango | Guava | 10.18 (−0.21) | 11.91 (−0.22) |
+| Guava | Mango | 11.90 (0.04) | 10.87 (−0.06) |
+| Guava + mango | Apple | 5.75 (−0.01) | 6.76 (0.22) |
+
+- **Predictions for an unseen fruit are still far off.** TabPFN is worse for guava and apples and better for mango, and every error is several times larger than that of a separate model.
+- **The apple correlation is weak.** At 0.22 (95% range 0.02 to 0.40) it is slightly above zero, but the predictions are 6.2 °Brix too high on average.
+
+The apple folds are read from the saved results of `apple_model.py`, because running the same code and seed again gave a different shuffle. With another shuffle, the TabPFN error for apples was 1.49 instead of 1.41, so small differences between apple models should not be trusted.
+
 ## Failure modes
 
 This section describes the first guava and mango run, which still includes the 35 files that are not normal scans. The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the group summaries pool all 5 repeats.
@@ -286,7 +393,7 @@ This section describes the first guava and mango run, which still includes the 3
 
 ## Next steps
 
-- Use the average of tuned models as the main result.
+- Use the average of tuned models as the main result, with separate models for each fruit and the combined model as the test of generalisation.
 - Correct for the difference between the two devices in the guava models.
 - Find out which band ratios the guava models rely on, and test a smaller set of them.
 - Try the newer TabPFN versions (which need a Prior Labs API key).
