@@ -1,17 +1,20 @@
 """The final Brix models: one combined model for every fruit, and separate guava and mango models.
 
-The combined model is the plain average of the 11 tuned models on both feature sources (see
-train_models.py), fitted on guava and mango together. The main version sees the
-spectrum only, so it needs no fruit or variety name and can be run on a fruit it has
-never seen. The separate models use the same average, but each is fitted on one fruit and
-also gets the variety. Normal scans only.
+The combined model is fitted on guava and mango together and sees the spectrum only, so it
+needs no fruit or variety name and can be run on a fruit it has never seen. It is TabPFN v2
+on the 18 white-referenced channels, which beat the average of tuned models in
+tabpfn_test.py. It needs `pip install tabpfn`. The earlier version, the plain average of the
+11 tuned models on both feature sources (see train_models.py), is kept as combined-average.
+The separate models use that average too, but each is fitted on one fruit and also gets the
+variety. Normal scans only.
 
     python universal_model.py evaluate
     python universal_model.py train
     python universal_model.py predict SCANS --white WHITE_SCAN_OR_FOLDER
     python universal_model.py predict SCANS --white WHITE_SCAN_OR_FOLDER --model guava --variety "Red guava"
 
-evaluate runs two kinds of test on the combined model (train_models.py tests the separate ones):
+evaluate runs two kinds of test on combined-average (train_models.py tests the separate
+models, and tabpfn_test.py the TabPFN version on the same splits):
 - "known fruits": the grouped 5-fold split of train_models.py, with the same folds, so
   the single model can be compared with the separate guava and mango models.
 - "unseen fruit" and "unseen variety": a whole fruit type or variety is left out of
@@ -19,10 +22,10 @@ evaluate runs two kinds of test on the combined model (train_models.py tests the
 A second version that also gets the variety is evaluated for comparison. An unseen
 variety is encoded as all zeros there.
 
-train fits the combined model and the two separate models on all normal scans and saves
-them. --models picks some of them.
+train fits the two combined and the two separate models on all normal scans and saves them.
+--models picks some of them.
 
-predict uses the combined model unless --model is guava or mango. Those two need the
+predict uses the combined model unless --model says otherwise. guava and mango need the
 variety, from --variety or from file names in the style of the dataset. It reads scan CSVs
 in the format of the dataset. Brix values are not needed. If they are present they are
 copied to the output for comparison. Each spectrum is also compared with the training
@@ -30,12 +33,14 @@ spectra: "unlike training" means it is further from its nearest training fruits 
 of the training spectra are from theirs.
 
 Outputs in reports/extended/universal/: predictions.csv, tuning.csv, summary.csv,
-comparison.csv, universal_model.joblib, separate_guava.joblib and separate_mango.joblib.
+comparison.csv, combined_tabpfn.joblib, universal_model.joblib (combined-average),
+separate_guava.joblib and separate_mango.joblib.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import warnings
 from pathlib import Path
 
@@ -58,7 +63,8 @@ SOURCES = ("white_od", tm.BAND_RATIOS)
 ALL_MODELS = {**tm.MODELS, **tm.EXTRA_MODELS}
 NEIGHBOURS = 3
 # Model name: (file, fruit type it is fitted on).
-SAVED = {"combined": ("universal_model.joblib", None), "guava": ("separate_guava.joblib", "Guava"),
+SAVED = {"combined": ("combined_tabpfn.joblib", None), "combined-average": ("universal_model.joblib", None),
+         "guava": ("separate_guava.joblib", "Guava"),
          "mango": ("separate_mango.joblib", "Mango")}
 
 
@@ -216,6 +222,17 @@ def fit_one(X, y, groups, name, source, seed):
     return name, source, search.best_estimator_
 
 
+def fit_tabpfn(X, y, seed):
+    """Default settings on the channels only, as in tabpfn_test.py."""
+    pipe = tm.build_pipeline(tm.make_tabpfn(seed), False, list(X.columns))
+    return "TabPFN v2", "white_od", pipe.set_params(features__spec__snv__enabled=False).fit(X, y)
+
+
+def need_tabpfn(which: str) -> None:
+    if which == "combined" and importlib.util.find_spec("tabpfn") is None:
+        raise SystemExit("The combined model needs TabPFN: pip install tabpfn. Without it, use combined-average.")
+
+
 def spectrum_distance(similarity: dict, od: np.ndarray) -> np.ndarray:
     return similarity["neighbours"].kneighbors(similarity["space"].transform(od))[0].mean(axis=1)
 
@@ -230,6 +247,8 @@ def fit_similarity(od: np.ndarray, groups: np.ndarray) -> dict:
 
 
 def train(args) -> None:
+    for which in args.models:
+        need_tabpfn(which)
     everything, keep = load_normal_scans(args.input)
     everything = everything[keep]
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -242,14 +261,17 @@ def train(args) -> None:
         od = features["white_od"].drop(columns="variety").to_numpy()
         if fruit_type is None:
             features = {s: X.drop(columns="variety") for s, X in features.items()}
-        models = Parallel(n_jobs=args.n_jobs)(
-            delayed(fit_one)(features[s], y, groups, name, s, args.seed) for s in SOURCES for name in ALL_MODELS)
+        if which == "combined":
+            models = [fit_tabpfn(features["white_od"], y, args.seed)]
+        else:
+            models = Parallel(n_jobs=args.n_jobs)(
+                delayed(fit_one)(features[s], y, groups, name, s, args.seed) for s in SOURCES for name in ALL_MODELS)
         bundle = {"models": models, "similarity": fit_similarity(od, groups), "needs_variety": fruit_type is not None,
                   "brix_range": (float(y.min()), float(y.max())),
                   "trained_on": table["variety"].value_counts().to_dict()}
         path = args.output_dir / filename
         joblib.dump(bundle, path, compress=3)
-        print(f"{which}: {len(models)} models on {len(table)} scans of {len(set(groups))} fruits. Saved {path}", flush=True)
+        print(f"{which}: {len(models)} model(s) on {len(table)} scans of {len(set(groups))} fruits. Saved {path}", flush=True)
 
 
 # --- predict ------------------------------------------------------------------
@@ -269,8 +291,9 @@ def predict_brix(bundle: dict, scans: pd.DataFrame) -> pd.DataFrame:
         features = {s: X.drop(columns="variety") for s, X in features.items()}
     each = np.column_stack([np.ravel(m.predict(features[s])) for _, s, m in bundle["models"]])
     distance = spectrum_distance(bundle["similarity"], od)
+    spread = {} if each.shape[1] == 1 else {"lowest_model": each.min(axis=1), "highest_model": each.max(axis=1)}
     return pd.DataFrame({
-        "predicted_brix": each.mean(axis=1), "lowest_model": each.min(axis=1), "highest_model": each.max(axis=1),
+        "predicted_brix": each.mean(axis=1), **spread,
         "distance_to_training": distance / bundle["similarity"]["limit"],
         "unlike_training": distance > bundle["similarity"]["limit"],
     }, index=scans.index)
@@ -306,6 +329,7 @@ def variety_from_name(filename: str, fruit_type: str) -> str:
 
 
 def predict(args) -> None:
+    need_tabpfn(args.model)
     filename, fruit_type = SAVED[args.model]
     bundle = joblib.load(args.model_dir / filename)
     files = sorted(args.scans.glob("*.csv")) if args.scans.is_dir() else [args.scans]

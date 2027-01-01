@@ -1,5 +1,8 @@
 """Blind test of the single guava + mango model on apples, a fruit it was never trained on.
 
+This is the average of tuned models (combined-average in universal_model.py). The TabPFN
+version has the same test in tabpfn_test.py.
+
 The apple workbook holds raw readings only: 18 channels, Brix and variety, without fruit
 IDs, devices, dates or white scans. Two consequences:
 - Consecutive rows are grouped into scans and averaged (see load_apples in apple_model.py).
