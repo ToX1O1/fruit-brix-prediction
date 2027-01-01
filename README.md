@@ -1,10 +1,10 @@
 # Predicting Fruit Brix from Multispectral Readings
 
-This project is about predicting the Brix value of guava and mango from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail. The third stage removed files that are not normal fruit scans, added band ratios as features, and extended the comparison to 11 classic models and their average.
+This project is about predicting the Brix value of guava, mango and apple from their multispectral readings. The first stage covered understanding the dataset, preparing the readings and checking the data quality. The second stage added grouped nested cross-validation of baseline and regression models, and diagnostic plots of where the models fail. The third stage removed files that are not normal fruit scans, added band ratios as features, and extended the comparison to 11 classic models and their average. I then built a separate model for apples in the same way.
 
 ## Dataset
 
-The supplied dataset has 442 subsample files with 213 different fruit IDs, which belong to 154 physical fruits (see Initial findings). Each file is one measured side of a fruit and usually contains 30 readings across 18 spectral channels. I average the readings in each file, so the analysis table has one row per subsample.
+The supplied guava and mango dataset has 442 subsample files with 213 different fruit IDs, which belong to 154 physical fruits (see Initial findings). Each file is one measured side of a fruit and usually contains 30 readings across 18 spectral channels. I average the readings in each file, so the analysis table has one row per subsample.
 
 The variety counts below use the labels from the dataset filenames. I am keeping these original labels in the analysis table and using a separate cleaned label for analysis.
 
@@ -23,6 +23,8 @@ The variety counts below use the labels from the dataset filenames. I am keeping
 
 The 18 channels cover wavelengths from 410 nm to 940 nm. Their order is not alphabetical, so the scripts use the order given in the project brief.
 
+The apples come from a separate workbook, `apple_to_Class.xlsx`, with 1,750 single readings of the same 18 channels plus Brix and variety. Consecutive readings with the same Brix and variety are one scan, which gives 94 scans: 55 Red Delicious, 18 Gala, 12 Royal Gala and 9 Fiji. The workbook has no fruit IDs, devices, dates or white reference scans.
+
 ## What I have done so far
 
 - Went through the project brief and explored all the sample and reference files.
@@ -36,6 +38,7 @@ The 18 channels cover wavelengths from 410 nm to 940 nm. Their order is not alph
 - Compared baselines, seven tuned models and TabPFN v2 with grouped nested cross-validation.
 - Found 35 guava files that are not normal fruit scans and left them out.
 - Added band ratios, four more classic models and the average of all tuned models, and compared them with the first results on the same files.
+- Built and tested a model for apples only, with the same models and nested cross-validation.
 
 ## Initial findings
 
@@ -66,7 +69,8 @@ First, extract the supplied dataset into `data/raw/`. The folders should look li
 data/raw/organized_fruit_csvs/
 ├── Guava/
 ├── Mango/
-└── reference/
+├── reference/
+└── apple_to_Class.xlsx
 ```
 
 Then install the packages and run the scripts from the project folder:
@@ -117,6 +121,16 @@ python compare_runs.py
 
 `plot_diagnostics.py` reads the predictions in `reports/` and draws the failure-mode figures in `reports/figures/`. It also writes `reports/residuals_by_group.csv`, which holds the numbers behind the residual-by-group figure.
 
+`apple_model.py` is the apple model. It reads the workbook directly and does not need the other scripts to be run first:
+
+```bash
+python apple_model.py evaluate
+python apple_model.py train
+python apple_model.py predict READINGS.csv
+```
+
+`evaluate` runs the cross-validation and `train` fits the final model on all apple scans. Both write to `reports/extended/apple/`. `predict` needs a CSV with one row per scan, the 18 channels (as letters or wavelengths in nm) and a `variety` column with one of the four apple varieties.
+
 ## Validation design
 
 - Guava and mango have separate models. Fruit type is always known when a fruit is scanned, and the two fruits have very different Brix ranges.
@@ -154,6 +168,7 @@ fruit-brix-prediction/
 ├── analyze_data.py
 ├── train_models.py
 ├── compare_runs.py
+├── apple_model.py
 ├── plot_diagnostics.py
 ├── data/
 │   ├── raw/
@@ -229,9 +244,31 @@ The TabPFN row uses the white-referenced features. TabPFN and the other first-ru
 - **Removing the 35 files does not make the models more accurate.** On the same normal scans, the RMSE of the seven original models changes by −0.01 to +0.05 °Brix for guava.
 - **Accuracy within a variety is still low.** The average reaches an R² of 0.06 for White guava and 0.03 for Totapuri, and stays below zero for Red guava and Neelam.
 
+## Apple results
+
+The apple model is the average of the same 11 tuned models, with the variety as an input. The outer and inner folds follow the guava and mango design, with two differences:
+
+- There are no white scans, so the features are −log10(I) for the 18 channels and the log ratios of all 153 raw channel pairs.
+- There are no fruit IDs, so I cannot be sure that the scans of one apple stay together. The main split keeps blocks of 4 neighbouring scans of a variety in the same fold. A second split treats every scan as its own group, to show how much this matters.
+
+The errors are pooled over 5 repeats. The 95% ranges come from resampling the blocks.
+
+| Split | Predictor | RMSE | R² | Change from variety mean (95% range) |
+|---|---|---:|---:|---:|
+| Neighbour blocks (main) | Variety mean (baseline) | 1.59 | −0.02 | – |
+| Neighbour blocks (main) | Average, spectra only | 1.43 | 0.17 | −0.16 (−0.34, 0.05) |
+| Neighbour blocks (main) | Nested-selected, spectra + variety | 1.42 | 0.19 | −0.17 (−0.35, 0.04) |
+| Neighbour blocks (main) | **Average, spectra + variety** | **1.37** | **0.25** | **−0.22 (−0.39, −0.03)** |
+| Single scans | Variety mean (baseline) | 1.52 | 0.06 | – |
+| Single scans | Average, spectra + variety | 1.23 | 0.39 | −0.29 (−0.46, −0.08) |
+
+- **The spectra help for apples.** The average has a 14% lower error than the variety mean and beats it in all 5 repeats. It still explains only about a quarter of the Brix variation.
+- **The gain comes from two varieties.** The error falls from 1.30 to 0.87 for Gala and from 1.78 to 1.51 for Red Delicious. There is no clear gain for Fiji (1.79 to 1.70). For Royal Gala the model looks worse than the variety mean (0.47 to 0.92), but the 95% range includes zero. Fiji and Royal Gala have only 9 and 12 scans.
+- **Single scans look better than blocks.** Neighbouring scans share information, so the single-scan result is probably too optimistic. The blocks reduce this problem but cannot rule it out.
+
 ## Failure modes
 
-This section describes the first run, which still includes the 35 files that are not normal scans. The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the group summaries pool all 5 repeats.
+This section describes the first guava and mango run, which still includes the 35 files that are not normal scans. The figures are in `reports/figures/`. Scatter plots show repeat 1 of 5, and the group summaries pool all 5 repeats.
 
 **Predictions stay near the variety average** (`actual_vs_predicted.png`, `residuals_vs_brix.png`). Within each variety, the spectra + variety model's residuals fall with measured Brix at a slope of −0.88 to −1.03. A slope of −1 means the prediction is the same whatever the fruit's Brix. TabPFN with variety behaves the same way (−0.92 to −1.00). Spectra-only predictions do move with Brix a little: their within-variety correlation with measured Brix is 0.15 (Red guava), 0.26 (White guava), 0.23 (Neelam) and 0.31 (Totapuri). That signal is too weak and noisy to beat the variety mean.
 
